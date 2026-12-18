@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{background:#222;color:#ddd;font:13px Arial,sans-serif;padding:12px} #s{white-space:pre-wrap;color:#aaa;margin-top:8px}
+button{background:#444;color:#eee;border:0;padding:6px 10px;border-radius:3px;cursor:pointer;margin-right:6px}
+</style></head><body>
+<b>ALM cut markers</b> <span id="on">watching</span>
+<div style="margin-top:8px"><button onclick="check(true)">Apply now</button><button onclick="removeAll()">Remove all cut markers</button></div>
+<div id="s">Waiting for a batch.</div>
+<div id="live" style="margin-top:10px;color:#8cf"></div>
+<div style="margin-top:8px"><input id="note" placeholder="Note at the playhead (Return sends)" style="width:70%;background:#333;color:#eee;border:1px solid #555;padding:5px">
+<button onclick="sendNote()">Send</button></div>
+<div style="margin-top:6px"><button onclick="exportSeq()">Export this sequence (Media Encoder)</button></div>
+<div id="cuts" style="margin-top:10px"></div>
+<script src="./lib/CSInterface.js"></script>
+<script>
+// Reads exports/markers/pending.json every few seconds. When its batch id is new, lays the cut markers on the named
+// sequences (sequence markers only, each tagged; the previous tagged ones on those sequences are replaced).
+var cs = new CSInterface(), FILE = './exports/markers/pending.json', DONE = './exports/markers/applied.json';
+var busy = false, S = document.getElementById('s'), doneBatch = null, lastRes = '';
+function report(batch, res){
+  S.textContent = new Date().toTimeString().slice(0,8) + '  ' + res;
+  if (res === lastRes) return; lastRes = res;
+  var out = JSON.stringify({page:'markers', batch:batch, at:new Date().toISOString(), result:res});
+  try { window.cep.fs.writeFile(DONE, out); } catch(e){}
+  try { var x = new XMLHttpRequest(); x.open('POST','http://127.0.0.1:8765/send'); x.setRequestHeader('Content-Type','application/json'); x.setRequestHeader('X-Bench','1'); x.send(out); } catch(e){}
+}
+function check(force){
+  if (busy) return;
+  var r = window.cep.fs.readFile(FILE); if (r.err !== 0) return;
+  var d; try { d = JSON.parse(r.data); } catch(e){ return; }
+  if (!force && doneBatch === d.batch) return;
+  busy = true;
+  cs.evalScript("almApplyFile('" + FILE + "')", function(res){ busy = false; res = String(res); if (res.indexOf('markers laid') >= 0) doneBatch = d.batch; report(d.batch, res); });
+}
+function removeAll(){ doneBatch = null; cs.evalScript("almRemoveAll()", function(res){ var f = window.cep.fs.readFile(FILE), b = 'remove'; try { doneBatch = JSON.parse(f.data).batch; } catch(e){} report(b, String(res)); }); }
+setInterval(function(){ check(false); }, 5000); check(false);
+
+// ---- added Dec 18 2026. Live state, the cut list for the open sequence, notes and verdicts, Media Encoder.
+// Writes only under exports/: markers/live.json and inbox/<stamp>.json (the same inbox the review pages post to).
+var ROOT = './exports/', LIVE = ROOT + 'markers/live.json', CONF = ROOT + 'markers/panel-config.json';
+var live = {}, lastLive = '', shownFor = '', L = document.getElementById('live'), CU = document.getElementById('cuts');
+function conf(){ var r = window.cep.fs.readFile(CONF); try { return r.err === 0 ? JSON.parse(r.data) : {}; } catch(e){ return {}; } }
+function pad(n){ return (n < 10 ? '0' : '') + n; }
+var seqN = 0;
+function stamp(){ var t = new Date(); seqN = (seqN + 1) % 1000; return t.getFullYear() + pad(t.getMonth()+1) + pad(t.getDate()) + '-' + pad(t.getHours()) + pad(t.getMinutes()) + pad(t.getSeconds()) + '-' + t.getMilliseconds() + '-' + seqN; }
+function mmss(s){ s = Math.max(0, s); var m = Math.floor(s / 60); return m + ':' + (s - m * 60 < 10 ? '0' : '') + (s - m * 60).toFixed(1); }
+function post(kind, extra){
+  var id = stamp(), d = {page:'panel', id:id, at:new Date().toISOString(), kind:kind, sequence:live.sequence || null, playhead:live.playhead, project:live.project};
+  for (var k in extra) d[k] = extra[k];
+  d.text = kind + ' | ' + (d.sequence || '?') + ' @' + mmss(d.playhead || 0) + (d.cut ? ' | cut ' + d.cut + ' ' + (d.verdict || '') : '') + (d.note ? ' | ' + d.note : '');
+  var w = window.cep.fs.writeFile(ROOT + 'inbox/' + id + '.json', JSON.stringify(d));
+  S.textContent = new Date().toTimeString().slice(0,8) + '  ' + (w.err === 0 ? 'sent: ' + d.text : 'could not write the note (' + w.err + ')');
+}
+function sendNote(){ var n = document.getElementById('note'); if (!n.value.trim()) return; post('note', {note:n.value.trim()}); n.value = ''; }
+document.getElementById('note').addEventListener('keydown', function(e){ if (e.keyCode === 13) sendNote(); });
+function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function cutsFor(name){
+  var r = window.cep.fs.readFile(FILE), out = [];
+  try { var d = JSON.parse(r.data); for (var i = 0; i < d.sequences.length; i++) if (d.sequences[i].name === name) {
+    var M = d.sequences[i].markers;
+    for (var j = 0; j < M.length; j++) { var m = /^(?:ROUGH \w+ )*CUT (\d+)/.exec(M[j].name); if (m && M[j].end > M[j].start) out.push({id:m[1], start:M[j].start, end:M[j].end, name:M[j].name}); }
+  } } catch(e){}
+  return out;
+}
+function drawCuts(){
+  var c = cutsFor(live.sequence), edits = conf().allow_edits === true, h = '';
+  if (!c.length) { CU.innerHTML = '<span style="color:#888">No ALM cuts on this sequence.</span>'; return; }
+  for (var i = 0; i < c.length; i++) {
+    h += '<div style="margin:4px 0;border-top:1px solid #333;padding-top:4px"><span style="color:#fc6">' + mmss(c[i].start) + '</span> ' + esc(c[i].name) + '<br>'
+      + '<button onclick="go(' + c[i].start + ')">Go</button>'
+      + '<button onclick="verdict(' + i + ',\'yes\')">Yes</button><button onclick="verdict(' + i + ',\'no\')">No</button><button onclick="verdict(' + i + ',\'bad\')">Bad</button>'
+      + (edits ? '<button style="background:#833" onclick="take(' + i + ')">Cut it</button>' : '') + '</div>';
+  }
+  CU.innerHTML = h; CU.cuts = c;
+}
+function go(sec){ cs.evalScript('almGo(' + JSON.stringify(live.sequence) + ',' + sec + ')', function(){}); }
+function verdict(i, v){ var c = CU.cuts[i]; post('verdict', {cut:c.id, verdict:v, start:c.start, end:c.end, name:c.name}); }
+function take(i){
+  var c = CU.cuts[i]; if (!confirm('Cut ' + mmss(c.start) + ' to ' + mmss(c.end) + ' out of ' + live.sequence + '? (Edit > Undo reverses it)')) return;
+  cs.evalScript('almTake(' + JSON.stringify(live.sequence) + ',' + c.start + ',' + c.end + ')', function(res){ S.textContent = String(res); post('taken-by-panel', {cut:c.id, start:c.start, end:c.end, result:String(res)}); });
+}
+function exportSeq(){
+  var k = conf(), preset = k.preset || '', dir = k.export_dir || (ROOT + 'renders/premiere/');
+  if (!live.sequence) return;
+  window.cep.fs.makedir(dir);
+  cs.evalScript('almEncode(' + JSON.stringify(live.sequence) + ',' + JSON.stringify(dir + live.sequence.replace(/[\/:]/g, '-').trim() + '.mp4') + ',' + JSON.stringify(preset) + ')', function(res){ S.textContent = String(res); });
+}
+function poll(){
+  cs.evalScript('almLive()', function(res){
+    try { live = JSON.parse(res); } catch(e){ return; }
+    L.textContent = live.sequence ? 'Open: ' + live.sequence + '  @' + mmss(live.playhead) : (live.project ? 'No sequence open' : 'No project open');
+    var key = (live.sequence || '') + '|' + Math.round(live.playhead || 0);
+    if (key !== lastLive) { lastLive = key; live.at = new Date().toISOString(); window.cep.fs.writeFile(LIVE, JSON.stringify(live)); }
+    if ((live.sequence || '') + doneBatch !== shownFor) { shownFor = (live.sequence || '') + doneBatch; drawCuts(); }
+  });
+}
+setInterval(poll, 2000); poll();
+</script></body></html>

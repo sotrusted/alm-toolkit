@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExtensionManifest xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ExtensionBundleId="com.alm.cutmarkers" ExtensionBundleVersion="1.0.0" Version="12.0">
+  <ExtensionList><Extension Id="com.alm.cutmarkers.panel" Version="1.0.0"/></ExtensionList>
+  <ExecutionEnvironment>
+    <HostList><Host Name="PPRO" Version="[20.0,99.0]"/></HostList>
+    <LocaleList><Locale Code="All"/></LocaleList>
+    <RequiredRuntimeList><RequiredRuntime Name="CSXS" Version="12.0"/></RequiredRuntimeList>
+  </ExecutionEnvironment>
+  <DispatchInfoList>
+    <Extension Id="com.alm.cutmarkers.panel">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./index.html</MainPath>
+          <ScriptPath>./cutmarkers.jsx</ScriptPath>
+          <CEFCommandLine><Parameter>--allow-file-access</Parameter><Parameter>--allow-file-access-from-files</Parameter></CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+          <StartOn><Event>com.adobe.csxs.events.ApplicationActivate</Event><Event>applicationActivate</Event></StartOn>
+        </Lifecycle>
+        <UI><Type>Panel</Type><Menu>ALM Cut Markers</Menu><Geometry><Size><Height>480</Height><Width>360</Width></Size></Geometry></UI>
+      </DispatchInfo>
+    </Extension>
+  </DispatchInfoList>
+</ExtensionManifest>

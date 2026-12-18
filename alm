@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""./alm: one entry point for the paper-edit tools.
+
+The rule (Tom, Dec 18 2026): a script used twice is promoted to a verb here, and before writing anything, check ./alm help.
+./alm help            the index        ./alm help <verb>     usage of one verb        ./alm selftest        checks that can fail
+"""
+import os, sys, json, subprocess
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+os.chdir(ROOT)
+sys.path.insert(0, ROOT)
+from almlib import core
+
+
+def flag(args, name, default=None, cast=str):
+    """pull --name value out of args"""
+    if name in args:
+        i = args.index(name)
+        v = cast(args[i + 1])
+        del args[i:i + 2]
+        return v
+    return default
+
+
+def has(args, name):
+    if name in args:
+        args.remove(name)
+        return True
+    return False
+
+
+def load(path):
+    """a JSON file, or - for stdin"""
+    return json.load(sys.stdin if path == "-" else open(path))
+
+
+# ---- verbs written for this toolkit ------------------------------------------------------------------------------------------------
+def v_state(a):
+    from almlib import state
+    state.report(every=has(a, "--all"))
+
+
+def v_round(a):
+    from almlib import round as r
+    r.run(no_markers=has(a, "--no-markers"))
+
+
+def v_wait_save(a):
+    from almlib import round as r
+    r.wait_save()
+
+
+def v_sheet(a):
+    from almlib import sheet
+    step, lo, hi = flag(a, "--step", 10.0, float), flag(a, "--from", 0.0, core.S), flag(a, "--to", None, core.S)
+    sheet.sheet(core.find(a[0]), step, lo, hi)
+
+
+def v_levels(a):
+    from almlib import sound
+    sound.levels(core.find(a[0]), core.S(a[1]), core.S(a[2]))
+
+
+def v_probe(a):
+    from almlib import sound
+    reach, lang = flag(a, "--reach", 2.5, float), flag(a, "--lang", "en")
+    sound.probe(core.find(a[0]), [core.S(x) for x in a[1:]], reach, lang)
+
+
+def v_hear(a):
+    from almlib import sound
+    lang = flag(a, "--lang", "en")
+    got = sound.hear(core.find(a[0]), core.S(a[1]), core.S(a[2]), lang)
+    print(" ".join(f"{w}@{t:.1f}" for t, w in got))
+
+
+def v_cuts(a):
+    from almlib import cuts
+    add = has(a, "--add")
+    name = core.find(a[0])
+    if len(a) == 1:
+        return cuts.show(name)
+    cuts.write(name, load(a[1]), add)
+
+
+def v_withdraw(a):
+    from almlib import cuts
+    why = flag(a, "--why", "")
+    cuts.withdraw(core.find(a[0]), a[1:], why)
+
+
+def v_reopen(a):
+    from almlib import cuts
+    cuts.reopen(core.find(a[0]), a[1:])
+
+
+def v_edges(a):
+    """A section number or name start is turned into its page's title; anything else is passed to edge_check.py as given."""
+    rest = list(a)
+    if rest and not rest[0].startswith("--"):
+        try:
+            rest[0] = core.page(core.find(rest[0]))[1]["title"]
+        except (SystemExit, Exception):
+            pass
+    raise SystemExit(subprocess.run([sys.executable, "edge_check.py"] + rest).returncode)
+
+
+def v_join(a):
+    from almlib import cuts
+    cuts.join(core.find(a[0]))
+
+
+def v_screen(a):
+    from almlib import cuts
+    cuts.screen(core.find(a[0]))
+
+
+def v_taken(a):
+    from almlib import taken
+    taken.report(a, every=has(a, "--all"))
+
+
+def v_settle(a):
+    from almlib import taken
+    taken.settle([core.find(x) for x in a])
+
+
+def v_markers(a):
+    from almlib import round as r
+    r.markers(dry=has(a, "--dry"))
+
+
+def v_panel(a):
+    from almlib import panel
+    panel.show(all_=has(a, "--all"), apply=has(a, "--apply"))
+
+
+def v_wait_panel(a):
+    from almlib import panel
+    new, was, now = panel.wait()
+    if now != was:
+        print(f"he opened {(now or '-').strip()} (was {(was or '-').strip()})")
+    for d in new:
+        print(f"FROM THE PANEL {d['id']}  {d.get('text', '')}")
+
+
+def v_scope(a):
+    if a and a[0] in ("--also", "--drop"):
+        also = [x for x in core.scope_also() if x not in a[1:]] + (a[1:] if a[0] == "--also" else [])
+        json.dump({"from": core.scope(), "also": also} if core.scope() else {}, open(core.SCOPE, "w"))
+    elif a:
+        os.makedirs(os.path.dirname(core.SCOPE), exist_ok=True)
+        json.dump({"from": a[0], "also": core.scope_also()} if a[0] != "all" else {}, open(core.SCOPE, "w"))
+    print("markers are laid from section", core.scope() or "(every section)", ("and on " + ", ".join(core.scope_also())) if core.scope_also() else "")
+
+
+def _fix(kind, a):
+    from almlib import fixtext
+    tag = flag(a, "--tag")
+    if not tag:
+        raise SystemExit("give --tag <backup suffix>, e.g. --tag before-4.21")
+    name = core.old_name(core.find(a[0]))
+    getattr(fixtext, kind)(name, load(a[1]), tag)
+
+
+def v_fixlines(a):
+    _fix("fixlines", a)
+
+
+def v_putrange(a):
+    _fix("putrange", a)
+
+
+def v_putsec(a):
+    _fix("putsec", a)
+
+
+def v_selftest(a):
+    from almlib import selftest
+    selftest.run(project=has(a, "--project"))
+
+
+def v_prune(a):
+    """delete edge-check renders that match no sequence as it stands now"""
+    import shutil, edge_check
+    keep = {edge_check.key(q) for q in core.project().values()}
+    gone = [d for d in os.listdir(edge_check.CACHE) if d not in keep and os.path.isdir(f"{edge_check.CACHE}/{d}")]
+    if has(a, "--yes"):
+        for d in gone:
+            shutil.rmtree(f"{edge_check.CACHE}/{d}")
+        print(f"removed {len(gone)} old render folder(s) from {edge_check.CACHE}")
+    else:
+        print(f"{len(gone)} of {len(os.listdir(edge_check.CACHE))} render folders in {edge_check.CACHE} match no current sequence; add --yes to delete them")
+
+
+def v_transcript(a):
+    from almlib import transcript
+    import glob
+    path = max(glob.glob(os.path.expanduser("~/.claude/projects/-Users-basic-alm-paperedit/*.jsonl")), key=os.path.getsize)      # the long session, not the current one
+    line, k = flag(a, "--line", None, int), flag(a, "--around", 12, int)
+    grep = flag(a, "--grep")
+    path = a[0] if a else path
+    if line:
+        return transcript.around(path, line, k)
+    out, _ = transcript.index(path)
+    for i, ts, t, how in (out[-15:] if not grep else [o for o in out if grep.lower() in o[2].lower()]):
+        print(f"{i:>6} {ts[:16]} {how:6} {t[:150]}")
+
+
+VERBS = {
+    # verb: (group, usage, what it does, function)
+    "state":     ("Every save", "state [--all]", "save time, sections changed since pass 2 start, nests past their last clip, empty stretches, film length", v_state),
+    "round":     ("Every save", "round [--no-markers]", "state, build, what he took and left, edges of open cuts, markers to the panel. Run after every save of his", v_round),
+    "wait-save": ("Every save", "wait-save", "blocks until the project is saved again; run it in the background, it wakes the session", v_wait_save),
+    "taken":     ("Every save", "taken [section ...] [--all]", "TOOK / PART / LEFT for every marked cut. Read the LEFT rows and update before marking more", v_taken),
+    "settle":    ("Every save", "settle <section ...>", 'move the cuts he left in sections he has moved past to "declined": not marked or raised again', v_settle),
+    "sheet":     ("A section: look and listen", "sheet <section> [--step 10] [--from m:ss --to m:ss]", "contact sheet of the section as cut, time burned in; prints the path", v_sheet),
+    "levels":    ("A section: look and listen", "levels <section> <from> <to>", "level print, 0.1 s columns, with words at their current time", v_levels),
+    "probe":     ("A section: look and listen", "probe <section> <time ...> [--reach 2.5] [--lang en|es|auto]", "per time: verdict, his cuts and pauses nearby, a fresh local transcription either side, stored words", v_probe),
+    "hear":      ("A section: look and listen", "hear <section> <from> <to> [--lang en|es|auto]", "fresh local transcription of a stretch as cut (free)", v_hear),
+    "screen":    ("A section: look and listen", "screen <section>", "stored text lines that may hold a number, email, street or titled name. Before any page, marker text or upload", v_screen),
+    "cuts":      ("Cuts and markers", "cuts <section> [cuts.json | -] [--add]", "no file: list open, declined and withdrawn cuts. With a file: write the cuts (times as measured now, on the sound)", v_cuts),
+    "join":      ("Cuts and markers", "join <section>", "per open cut: the words kept before, what goes, the words kept after. Read every one before markers go out", v_join),
+    "withdraw":  ("Cuts and markers", "withdraw <section> <id ...> [--why text]", "take back a cut of mine", v_withdraw),
+    "markers":   ("Cuts and markers", "markers [--dry]", "write pending.json and wait for the panel in Premiere to answer", v_markers),
+    "panel":     ("Cuts and markers", "panel [--all] [--apply]", "where he is in Premiere (open sequence, playhead) and the notes and Yes/No/Bad he sent from the panel; --apply declines each cut he pressed No on and marks them read", v_panel),
+    "wait-panel": ("Cuts and markers", "wait-panel", "blocks until he sends from the panel or opens another sequence; run it in the background beside wait-save", v_wait_panel),
+    "edges":     ("Cuts and markers", "edges [section | page title start] [--json]", "every cut edge against the sound: HIS / OK / NEAR / NONE. No argument: every page", v_edges),
+    "reopen":    ("Cuts and markers", "reopen <section> <id ...>", "put declined or withdrawn cuts back among the open ones (undo of settle and withdraw)", v_reopen),
+    "scope":     ("Cuts and markers", "scope [<section> | all | --also <section ...> | --drop <section ...>]", "show or set the section from which markers are laid (earlier sections are sent empty); --also releases single earlier sections", v_scope),
+    "fixlines":  ("Stored text", "fixlines <section> <edits.json> --tag <suffix>", "correct text line by line, keeping stored times: [[from, to, [[who, text] or [who, text, t0, t1]]]]", v_fixlines),
+    "putrange":  ("Stored text", "putrange <section> <blocks.json> --tag <suffix>", "replace a stretch with lines that carry their own times: [[a, b, [[t0, t1, who, text]]]]. Last resort", v_putrange),
+    "putsec":    ("Stored text", "putsec <section> <lines.json> --tag <suffix>", "rewrite a whole short section: [[start, end, who, text]]", v_putsec),
+    "transcript": ("Housekeeping", "transcript [session.jsonl] [--grep text | --line N [--around 12]]", "index every message Tom typed in the long session transcript (line, time, text) into exports/notes/handoff/; --line prints the exchange around a cited line. Private values masked", v_transcript),
+    "selftest":  ("Housekeeping", "selftest [--project]", "checks that can fail, on made-up data; --project adds a smoke test on the live project", v_selftest),
+    "prune":     ("Housekeeping", "prune [--yes]", "count or delete edge-check renders of section versions that no longer exist", v_prune),
+}
+
+SCRIPTS = {
+    # verb: (group, usage, what it does, script)   -- older tools, passed straight through
+    "now":       ("A section: look and listen", "now <section> [--clips]", "the section as it stands: clips and words in current time", "now.py"),
+    "build":     ("Cuts and markers", "build", "rebuild every page and the now-rows (cuts in current time)", "build_dashboards.py"),
+    "validate":  ("Cuts and markers", "validate <page title start>", "rows of a current-time page against a local transcription of the render (tolerance is seconds)", "validate_now.py"),
+    "sentences": ("Cuts and markers", "sentences <n>", "every suggestion of a pass 2 page with the words either side", "sentences.py"),
+    "dupes":     ("Whole film", "dupes [prefix]", "footage used twice in the film as the masters use it now", "dupes_live.py"),
+    "cache":     ("Whole film", "cache [--film]", "Premiere's conformed-sound cache against the sources (reads only)", "cache_check.py"),
+    "sync":      ("Whole film", "sync [prefix]", "sound clips against the picture from the same file", "sync_check.py"),
+    "words":     ("Stored text", "words ...", "local word-by-word transcription of sections (words.py)", "words.py"),
+    "astra":     ("Astra (costs tokens, uploads to OpenAI: screen first)", "astra <clip> <from> <to> [--sound-only] [--what ..] [--ask ..]", "GPT-6.3 Astra on a short stretch", "astra.py"),
+    "watch":     ("Astra (costs tokens, uploads to OpenAI: screen first)", "watch <n> [--sound-only] | --status", "Astra on a whole section as cut; split anything over 12 minutes", "watch.py"),
+    "face":      ("Picture", "face id <frames ...>", "who is on a frame: Don, Tom, Host, Friend", ".venv/bin/python face_tools.py"),
+    "blur":      ("Picture", 'blur "<clip>" <from> <to> [--soft]', "copy of a stretch with other faces pixelated, for Astra", ".venv/bin/python blur_faces.py"),
+    "serve":     ("Pages", "serve [--wait | --reply text]", "local server for pages that send things back (127.0.0.1:8765)", "serve_dashboards.py"),
+    "xml":       ("Pages", "xml ...", "clip list to Premiere XML", "text_edit_xml.py"),
+}
+
+
+def usage(verb=None):
+    if verb:
+        g, u, d, _ = (VERBS.get(verb) or SCRIPTS.get(verb) or (None,) * 4)
+        if not g:
+            raise SystemExit(f"no verb {verb}; ./alm help lists them")
+        print(f"./alm {u}\n    {d}" + (f"\n    passes its arguments to {SCRIPTS[verb][3]}" if verb in SCRIPTS else ""))
+        fn = VERBS.get(verb, (0, 0, 0, None))[3]
+        if fn and fn.__doc__:
+            print("    " + fn.__doc__.strip())
+        return
+    print(__doc__.strip() + "\n")
+    allv = {**{k: v[:3] for k, v in VERBS.items()}, **{k: v[:3] for k, v in SCRIPTS.items()}}
+    groups = []
+    for k, (g, u, d) in allv.items():
+        if g not in groups:
+            groups.append(g)
+    order = ["Every save", "A section: look and listen", "Cuts and markers", "Stored text", "Whole film", "Picture", "Astra (costs tokens, uploads to OpenAI: screen first)", "Pages", "Housekeeping"]
+    for g in sorted(groups, key=lambda x: order.index(x) if x in order else 99):
+        print(g)
+        for k, (gg, u, d) in allv.items():
+            if gg == g:
+                print(f"  {u}\n      {d}")
+        print()
+    print("A section is named by its number (4.16 is 4.16, never 4.16.1) or the start of its name.\nNot here yet: the Part 2 crescendo tools in exports/notes/p2 after 2.7/, astra_scrub.py, astra_selects.py, scrub_scan.py, markers panel source. See CLAUDE.md.")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("help", "-h", "--help"):
+        return usage(a[1] if len(a) > 1 else None)
+    verb, rest = a[0], a[1:]
+    if verb in VERBS:
+        try:
+            return VERBS[verb][3](rest)
+        except IndexError:
+            usage(verb)
+            raise SystemExit(2)
+    if verb in SCRIPTS:
+        s = SCRIPTS[verb][3].split(" ")
+        cmd = ([s[0], s[1]] if s[0].startswith(".venv/") else [sys.executable, s[0]]) + rest
+        raise SystemExit(subprocess.run(cmd).returncode)
+    raise SystemExit(f"no verb {verb}; ./alm help lists them")
+
+
+if __name__ == "__main__":
+    main()
